@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "problemsdev-report"
+dynamic = ["version"]
+description = "Report MCP tool-call outcomes and agent feedback to problems.dev. Unofficial Python port of @problemsdev/sdk."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Valentina Koniukhova" }]
+keywords = ["mcp", "model-context-protocol", "problems.dev", "error-reporting", "agent", "feedback"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development :: Libraries",
+    "Topic :: System :: Monitoring",
+    "Typing :: Typed",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/worklore/problems-python"
+Issues = "https://github.com/worklore/problems-python/issues"
+
+[tool.hatch.version]
+path = "src/problems_report/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/problems_report"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
