@@ -20,7 +20,7 @@ class TestDeliver(unittest.TestCase):
         self.assertEqual(req.get_method(), "POST")
         self.assertEqual(req.get_header("X-problems-key"), KEY)
         self.assertEqual(req.get_header("Content-type"), "application/json")
-        self.assertEqual(json.loads(req.data), {"version": 1, "sdkVersion": "0.0.5", "events": [EVENT]})
+        self.assertEqual(json.loads(req.data), {"version": 1, "sdkVersion": "0.0.6", "events": [EVENT]})
 
     def test_feedback_wire_format_with_idempotency_key(self):
         with env(), opener(202) as op:

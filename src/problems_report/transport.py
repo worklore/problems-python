@@ -18,7 +18,7 @@ import uuid
 from ._version import __version__
 
 ENDPOINT = "https://api.problems.dev/v1/events"
-SDK_VERSION = "0.0.5"  # the @problemsdev/sdk version whose wire format this follows
+SDK_VERSION = "0.0.6"  # the @problemsdev/sdk version whose wire format this follows
 MAX_BATCH = 50
 KEY_RX = re.compile(r"^pb_pub_[a-f0-9]{48}$")
 USER_AGENT = f"problemsdev-report-python/{__version__} (wire format {SDK_VERSION})"

@@ -2,7 +2,7 @@
 
 Report MCP tool-call outcomes and agent feedback to [problems.dev](https://problems.dev) from a Python MCP server.
 
-This is an unofficial community port of the Node SDK [`@problemsdev/sdk`](https://www.npmjs.com/package/@problemsdev/sdk) 0.0.5 (MIT). It sends the same wire format, adds the same `send_feedback` tool, and applies the same checks and secret masking. It is not affiliated with or endorsed by problems.dev.
+This is an unofficial community port of the Node SDK [`@problemsdev/sdk`](https://www.npmjs.com/package/@problemsdev/sdk) 0.0.6 (MIT). It sends the same wire format, adds the same `send_feedback` tool, and applies the same checks and secret masking. It is not affiliated with or endorsed by problems.dev.
 
 It was first used in production by the MCP server of [worklore.dev](https://worklore.dev).
 
@@ -67,15 +67,15 @@ Raise `ToolError` here. The SDK hides the text of any other exception from the a
 
 ```python
 Reporter(key=None, *, tools, product="this server", error_detail=True, enabled=True,
-         send=None, before_send=None, before_feedback=None,
+         send=None, before_send=None, before_feedback=None, is_test=None,
          feedback_tool_name="send_feedback", privacy_hint=False, max_per_session=3,
          endpoint="https://api.problems.dev/v1/events", timeout=5.0)
 ```
 
 | Call | What it does |
 |---|---|
-| `record(tool, ok, error=None)` | Queue one outcome. `error` is text or an exception. Never raises. |
-| `record_result(tool, result)` | Queue the outcome from an MCP result or JSON-RPC response. `isError` counts as an error. |
+| `record(tool, ok, error=None, *, meta=None, client=None, user_agent=None, test=False)` | Queue one outcome. `error` is text or an exception. The keyword arguments are optional request context: see [Test calls and client names](#test-calls-and-client-names). Never raises. |
+| `record_result(tool, result, **context)` | Queue the outcome from an MCP result or JSON-RPC response. `isError` counts as an error. Takes the same context. |
 | `@track(name)` | Decorator for sync or async tool functions. Records the outcome and re-raises exceptions. |
 | `flush()` | Send what is queued, now, in batches of 50. Returns a `FlushResult`. |
 | `start(interval=2.0)` / `close()` | Background flush thread for long-running servers. |
@@ -90,6 +90,24 @@ Module functions: `deliver(payload, key)` sends one payload and raises `Retry` o
 
 `tools` is required on purpose. A tool name that is not in the set is sent as `"unknown"`, so a caller's typo or probe never leaves your server. Pass `tools=None` to send any name, masked and cut to 100 characters, as the Node SDK does.
 
+## Test calls and client names
+
+Deploy checks and CI runs call your tools on purpose, and some of those calls fail on purpose. Mark them as tests instead of turning reporting off: they are still sent, with `test: true`, so your tests check what really runs, and problems.dev keeps them out of problems and only counts them in the overview. The three ways are the Node SDK's (0.0.6+, see [problems.dev/docs/configuration#test-calls](https://problems.dev/docs/configuration#test-calls)):
+
+- `PROBLEMS_TEST=1` marks every call the process records.
+- A caller marks its own call with `_meta: {"problems.dev/test": true}`. Pass the request's `_meta` dict as `meta=`.
+- An `is_test` rule. It gets `{"surface", "operation"}` plus `"client"` and `"user_agent"` when you passed them, and returns `True` for a test:
+
+```python
+reporter = Reporter(tools=TOOLS, is_test=lambda call: (call.get("user_agent") or "").startswith("acme-deploy-check"))
+
+reporter.record_result("search", result, meta=request_meta, user_agent=headers.get("user-agent"))
+```
+
+`record(..., test=True)` marks one call directly. An exception in `is_test` drops the event.
+
+The client's name and version go with each event when you know them: from the request's `_meta` `"io.modelcontextprotocol/clientInfo"` (every request carries it from MCP protocol revision 2026-07-28), or `client=` (a dict or the `clientInfo` from `initialize`). Only `name` and `version` are sent, cut to 100 and 50 characters, never `title`. The User-Agent is only shown to `is_test` and is never sent.
+
 ## What leaves your server
 
 Per tool call, one event:
@@ -102,9 +120,10 @@ Per tool call, one event:
 
 - `id` is a random UUID, and `timestamp` is the time of the call.
 - `operation` is the tool name, only if it is in `tools`. Otherwise it is `"unknown"`.
+- `test` is there only for a test call, and `client` only when the client's name is known (see above).
 - `error` is there only for a failed call. It is the error text (or the exception type and message), masked, then cut to 500 characters. There is never a stack trace.
 
-Events go in batches to `POST https://api.problems.dev/v1/events` as `{"version": 1, "sdkVersion": "0.0.5", "events": [...]}`, with the header `x-problems-key: pb_pub_...`.
+Events go in batches to `POST https://api.problems.dev/v1/events` as `{"version": 1, "sdkVersion": "0.0.6", "events": [...]}`, with the header `x-problems-key: pb_pub_...`.
 
 Per `send_feedback` call: `task`, `kind`, `impact`, `description`, `operation` (the tool it is about) and `surface`. The text fields are masked the same way. They go to `POST https://api.problems.dev/v1/feedback` with an `idempotency-key` header.
 
@@ -118,7 +137,7 @@ Masking is not a complete filter for personal data. Use `before_send` and `befor
 
 Tool arguments, tool results, the user or caller identity, tokens, sessions and stack traces are never sent. The requests come from your server, so problems.dev sees your server's IP address, not your user's.
 
-The `User-Agent` is `problemsdev-report-python/<version> (wire format 0.0.5)`.
+The `User-Agent` is `problemsdev-report-python/<version> (wire format 0.0.6)`.
 
 ## Switches
 
@@ -127,6 +146,7 @@ The `User-Agent` is `problemsdev-report-python/<version> (wire format 0.0.5)`.
 | `PROBLEMS_PUBLIC_KEY` | The public ingest key, used when `key` is not passed. |
 | `PROBLEMS_REPORTING=off` (or `false`, `0`) | Nothing is recorded or sent. Same as the Node SDK. |
 | `DO_NOT_TRACK=1` (or `true`, `yes`) | Nothing is recorded or sent. Same as the Node SDK. |
+| `PROBLEMS_TEST=1` (or `true`, `yes`) | Every call is sent marked as a test. Same as the Node SDK. |
 | `PROBLEMS_ERROR_DETAIL=off` | Errors are counted without their text. Not in the Node SDK. |
 
 The switches are read on every call, so you can change them without a restart. When reporting is off, `send_feedback` answers "Feedback is turned off here." and `nudge()` is empty.
@@ -193,7 +213,7 @@ Set the async retry count on the reporter function (for example 2) and give the 
 
 ## Differences from the Node SDK
 
-- No automatic wrapping of a server object. Use `track`, `record` or `record_result`.
+- No automatic wrapping of a server object. Use `track`, `record` or `record_result`. `track` cannot see the request, so pass `meta`, `client` and `user_agent` through `record` or `record_result` when you need test marks or client names per call.
 - No CLI command reporting, no `checkStatus` lookup, and no coding-agent detection.
 - Feedback does not send the MCP client's name and version.
 - Error text is cut to 500 characters, not 2,000, and the stack is never sent.

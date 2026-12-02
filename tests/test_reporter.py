@@ -299,3 +299,79 @@ class TestLatency(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestTestCallsAndClients(unittest.TestCase):
+    """SDK 0.0.6: test calls are sent marked `test: true`, and the client's
+    name and version go with each event when known."""
+
+    def events(self, **kw):
+        hand = HandOff()
+        r = Reporter(tools=TOOLS, send=hand, **kw)
+        return r, hand
+
+    def sent(self, r, hand):
+        r.flush()
+        return [e for p in hand.payloads for e in p["events"]]
+
+    def test_three_ways_to_mark_a_test_and_plain_calls_stay_plain(self):
+        with env():
+            r, hand = self.events(is_test=lambda c: (c.get("user_agent") or "").startswith("acme-deploy"))
+            r.record("get_story", False, "no such story", meta={"problems.dev/test": True})
+            r.record("get_story", False, "no such story", user_agent="acme-deploy/2.0")
+            r.record("get_story", False, "no such story", test=True)
+            r.record("get_story", False, "no such story", meta={"problems.dev/test": "yes"},
+                     user_agent="Claude-User")
+            events = self.sent(r, hand)
+        self.assertEqual([e.get("test") for e in events], [True, True, True, None])
+
+    def test_problems_test_env_marks_every_call(self):
+        with env(PROBLEMS_TEST="1"):
+            r, hand = self.events()
+            r.record("search_stories", True)
+            r.record_result("get_story", err_result("boom"))
+            events = self.sent(r, hand)
+        self.assertEqual([e.get("test") for e in events], [True, True])
+
+    def test_is_test_sees_operation_client_and_user_agent_and_a_throw_drops(self):
+        seen = []
+        with env():
+            r, hand = self.events(is_test=lambda c: seen.append(c) or False)
+            r.record("search_stories", True, client={"name": "claude-code", "version": "2.1.0"},
+                     user_agent="ua/1")
+            self.assertEqual(seen, [{"surface": "mcp", "operation": "search_stories",
+                                     "client": {"name": "claude-code", "version": "2.1.0"},
+                                     "user_agent": "ua/1"}])
+
+            def boom(call):
+                raise RuntimeError("bad rule")
+            r2, hand2 = self.events(is_test=boom)
+            r2.record("search_stories", True)
+            self.assertEqual(self.sent(r2, hand2), [])
+
+    def test_client_info_is_sanitized_and_never_its_title(self):
+        class Impl:  # an MCP Implementation object
+            name, version, title = "codex", "0.9", "Jane's laptop"
+        info = lambda v: {"io.modelcontextprotocol/clientInfo": v}
+        with env():
+            r, hand = self.events()
+            r.record("search_stories", True, meta=info({"name": "  claude-code ", "version": "2.1.0",
+                                                         "title": "Jane"}))
+            r.record("search_stories", True, meta=info({"name": "x" * 150, "version": ""}))
+            r.record("search_stories", True, meta=info({"name": "   "}))
+            r.record("search_stories", True, client=Impl())
+            r.record("search_stories", True, meta=info({"name": "from-meta"}), client={"name": "from-init"})
+            r.record("search_stories", True)
+            events = self.sent(r, hand)
+        self.assertEqual([e.get("client") for e in events],
+                         [{"name": "claude-code", "version": "2.1.0"}, {"name": "x" * 100}, None,
+                          {"name": "codex", "version": "0.9"}, {"name": "from-meta"}, None])
+
+    def test_wire_format_is_0_0_6(self):
+        from problems_report import SDK_VERSION
+        with env():
+            r, hand = self.events()
+            r.record("search_stories", True)
+            r.flush()
+        self.assertEqual(SDK_VERSION, "0.0.6")
+        self.assertEqual(hand.payloads[0].get("sdkVersion", SDK_VERSION), "0.0.6")

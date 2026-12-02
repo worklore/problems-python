@@ -6,7 +6,7 @@ import urllib.error
 from unittest import mock
 
 KEY = "pb_pub_" + "0123456789abcdef" * 3  # fake: pb_pub_ + 48 hex
-ENV_KEYS = ("PROBLEMS_PUBLIC_KEY", "PROBLEMS_REPORTING", "DO_NOT_TRACK", "PROBLEMS_ERROR_DETAIL")
+ENV_KEYS = ("PROBLEMS_PUBLIC_KEY", "PROBLEMS_REPORTING", "DO_NOT_TRACK", "PROBLEMS_ERROR_DETAIL", "PROBLEMS_TEST")
 
 
 def env(**extra):

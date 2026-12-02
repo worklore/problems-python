@@ -4,8 +4,9 @@ What leaves per tool call: a random event id, the time, the tool name (only
 a name from `tools`, else "unknown"), success or error, and for an error its
 text, masked for secrets and email addresses and cut to 500 characters, no
 stack. Per send_feedback call: task, kind, impact, description and the tool
-it is about, masked the same way. Never arguments, results, the caller's
-identity, token, IP or session.
+it is about, masked the same way. As in SDK 0.0.6, an event can also carry
+the MCP client's name and version (never its title) and `test: true` for test
+traffic. Never arguments, results, the caller's identity, token, IP or session.
 
 Nothing here raises into the host or changes a tool's answer.
 """
@@ -30,6 +31,32 @@ MAX_PENDING = 1000
 MAX_BYTES = 64 * 1024
 MAX_ATTEMPTS = 3
 UNKNOWN = "unknown"
+# A caller marks its own call as a test: _meta {"problems.dev/test": true}.
+TEST_META = "problems.dev/test"
+# Sent with every request from MCP protocol revision 2026-07-28.
+CLIENT_META = "io.modelcontextprotocol/clientInfo"
+
+
+def _line(value, cap):
+    return " ".join(value.split())[:cap] if isinstance(value, str) else ""
+
+
+def agent_info(value):
+    """A client's name and version cut to what problems.dev accepts (one bad
+    field gets the whole batch refused). Takes a dict or an object with
+    `name` and `version` (an MCP Implementation). Never its title, which can
+    name a person. None when there is no name."""
+    if value is None:
+        return None
+    get = value.get if isinstance(value, dict) else (lambda k: getattr(value, k, None))
+    name, version = _line(get("name"), 100), _line(get("version"), 50)
+    if not name:
+        return None
+    return {"name": name, "version": version} if version else {"name": name}
+
+
+def _test_run():
+    return os.environ.get("PROBLEMS_TEST", "").strip().lower() in ("1", "true", "yes")
 
 
 @dataclass
@@ -102,10 +129,19 @@ class Reporter:
                   or None to count the error without text.
     before_feedback: optional hook on the masked feedback dict. Return a
                   dict, or None to withhold it.
+    is_test:      optional rule that marks a call as a test (a deploy check,
+                  CI), as the SDK's isTest. It gets a dict with "surface",
+                  "operation", and when known "client" and "user_agent", and
+                  returns True for a test. Test calls are still sent, with
+                  `test: true`: problems.dev keeps them out of problems and
+                  counts them in the overview. PROBLEMS_TEST=1 marks every
+                  call of the process, and a request's _meta
+                  {"problems.dev/test": true} marks that call. An exception
+                  in the rule drops the event.
     """
 
     def __init__(self, key=None, *, tools, product="this server", error_detail=True, enabled=True,
-                 send=None, before_send=None, before_feedback=None, feedback_tool_name=fbk.TOOL_NAME,
+                 send=None, before_send=None, before_feedback=None, is_test=None, feedback_tool_name=fbk.TOOL_NAME,
                  privacy_hint=False, max_per_session=fbk.MAX_PER_SESSION, endpoint=ENDPOINT, timeout=5.0):
         if key is not None and not valid_key(key):
             raise ValueError("A problems.dev public key looks like pb_pub_ followed by 48 hex characters.")
@@ -119,6 +155,7 @@ class Reporter:
         self.send = send
         self.before_send = before_send
         self.before_feedback = before_feedback
+        self.is_test = is_test
         self.feedback_tool_name = fbk.line(feedback_tool_name, 64) or fbk.TOOL_NAME
         self.privacy_hint = privacy_hint
         self.max_per_session = max_per_session if isinstance(max_per_session, int) and max_per_session > 0 \
@@ -164,15 +201,32 @@ class Reporter:
 
     # ------------------------------------------------------------- record
 
-    def record(self, tool, ok, error=None):
+    def record(self, tool, ok, error=None, *, meta=None, client=None, user_agent=None, test=False):
         """Queue one tool-call outcome. `error` is the error text or the
         exception (only its type and message are used, never the stack).
         Calls to the feedback tool are not usage and are not recorded.
+
+        Optional context, as the SDK reads it from the request: `meta` is the
+        request's _meta dict (its "problems.dev/test" flag and its
+        "io.modelcontextprotocol/clientInfo"), `client` the client's name and
+        version (a dict or an MCP Implementation, for example the clientInfo
+        from initialize), `user_agent` the HTTP User-Agent (only shown to
+        `is_test`, never sent), `test=True` marks the call as a test.
         Never raises."""
         try:
             if not self.enabled or tool == self.feedback_tool_name:
                 return
             op = self.operation(tool)
+            meta = meta if isinstance(meta, dict) else {}
+            who = agent_info(meta.get(CLIENT_META)) or agent_info(client)
+            is_test = test is True or _test_run() or meta.get(TEST_META) is True
+            if not is_test and self.is_test:
+                call = {"surface": "mcp", "operation": op}
+                if who:
+                    call["client"] = dict(who)
+                if isinstance(user_agent, str) and user_agent:
+                    call["user_agent"] = user_agent[:500]
+                is_test = self.is_test(call) is True
             event = {"id": str(uuid.uuid4()), "timestamp": _now(), "surface": "mcp",
                      "operation": op, "outcome": "success" if ok else "error"}
             if not ok and self._detail_on():
@@ -185,6 +239,10 @@ class Reporter:
                     msg = None if msg is None else scrub(msg)
                 if msg is not None:
                     event["error"] = {"message": msg[:MAX_MESSAGE].strip() or "Tool returned an error"}
+            if is_test:
+                event["test"] = True
+            if who:
+                event["client"] = who
             with self._lock:
                 if len(self._queue) >= MAX_PENDING:
                     self._dropped += 1
@@ -196,11 +254,12 @@ class Reporter:
         except Exception:
             pass  # a hook or host data that fails drops the event, never the call
 
-    def record_result(self, tool, result):
+    def record_result(self, tool, result, **context):
         """Queue the outcome of a finished call from its MCP result (or the
-        whole JSON-RPC response): isError results count as errors."""
+        whole JSON-RPC response): isError results count as errors. Takes the
+        same optional context as record()."""
         err = error_text(result)
-        self.record(tool, err is None, err)
+        self.record(tool, err is None, err, **context)
 
     def track(self, name=None):
         """Decorator for a tool function, sync or async. An exception is
